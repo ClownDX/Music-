@@ -1,0 +1,513 @@
+name: Build Music APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Create Music project files
+        run: |
+          set -e
+          mkdir -p app app/src/main app/src/main/java/com/abhijith/music app/src/main/res/drawable app/src/main/res/xml
+          cat > settings.gradle.kts <<'__MUSIC_EOF__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Music"
+          include(":app")
+          __MUSIC_EOF__
+          cat > build.gradle.kts <<'__MUSIC_EOF__'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          __MUSIC_EOF__
+          cat > gradle.properties <<'__MUSIC_EOF__'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          kotlin.code.style=official
+          __MUSIC_EOF__
+          cat > app/build.gradle.kts <<'__MUSIC_EOF__'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.abhijith.music"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.abhijith.music"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.media:media:1.7.0")
+          }
+          __MUSIC_EOF__
+          cat > app/src/main/AndroidManifest.xml <<'__MUSIC_EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+              <application
+                  android:icon="@drawable/ic_music"
+                  android:label="Music"
+                  android:usesCleartextTraffic="false">
+
+                  <meta-data
+                      android:name="com.google.android.gms.car.application"
+                      android:resource="@xml/automotive_app_desc" />
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode">
+                      <meta-data
+                          android:name="distractionOptimized"
+                          android:value="true" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.CAR_LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".MusicService"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.media.browse.MediaBrowserService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          __MUSIC_EOF__
+          cat > app/src/main/res/xml/automotive_app_desc.xml <<'__MUSIC_EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <automotiveApp>
+              <uses name="media" />
+          </automotiveApp>
+          __MUSIC_EOF__
+          cat > app/src/main/res/drawable/ic_music.xml <<'__MUSIC_EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp"
+              android:height="48dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FF1744"
+                  android:pathData="M12,12m-12,0a12,12 0 1,0 24,0a12,12 0 1,0 -24,0" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M10,8l6,4l-6,4z" />
+          </vector>
+          __MUSIC_EOF__
+          cat > app/src/main/java/com/abhijith/music/Bridge.kt <<'__MUSIC_EOF__'
+          package com.abhijith.music
+
+          object Bridge {
+              interface Controller {
+                  fun play()
+                  fun pause()
+                  fun next()
+                  fun prev()
+                  fun search(q: String)
+              }
+
+              @Volatile var controller: Controller? = null
+              @Volatile var pendingSearch: String? = null
+          }
+          __MUSIC_EOF__
+          cat > app/src/main/java/com/abhijith/music/MusicService.kt <<'__MUSIC_EOF__'
+          package com.abhijith.music
+
+          import android.content.Intent
+          import android.os.Bundle
+          import android.support.v4.media.MediaBrowserCompat
+          import android.support.v4.media.session.MediaSessionCompat
+          import android.support.v4.media.session.PlaybackStateCompat
+          import androidx.media.MediaBrowserServiceCompat
+
+          class MusicService : MediaBrowserServiceCompat() {
+
+              companion object {
+                  @Volatile var session: MediaSessionCompat? = null
+                  const val ACTIONS = PlaybackStateCompat.ACTION_PLAY or
+                      PlaybackStateCompat.ACTION_PAUSE or
+                      PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                      PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                      PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                      PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH
+              }
+
+              override fun onCreate() {
+                  super.onCreate()
+                  val s = MediaSessionCompat(this, "MusicSession")
+                  @Suppress("DEPRECATION")
+                  s.setFlags(
+                      MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
+                          MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+                  )
+                  s.setCallback(object : MediaSessionCompat.Callback() {
+                      override fun onPlay() { Bridge.controller?.play() }
+                      override fun onPause() { Bridge.controller?.pause() }
+                      override fun onSkipToNext() { Bridge.controller?.next() }
+                      override fun onSkipToPrevious() { Bridge.controller?.prev() }
+                      override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+                          handleSearch(query)
+                      }
+                  })
+                  s.setPlaybackState(
+                      PlaybackStateCompat.Builder()
+                          .setActions(ACTIONS)
+                          .setState(PlaybackStateCompat.STATE_PAUSED, 0L, 0f)
+                          .build()
+                  )
+                  s.isActive = true
+                  session = s
+                  sessionToken = s.sessionToken
+              }
+
+              private fun handleSearch(q: String?) {
+                  if (q.isNullOrBlank()) return
+                  val c = Bridge.controller
+                  if (c != null) {
+                      c.search(q)
+                  } else {
+                      Bridge.pendingSearch = q
+                      val i = Intent(this, MainActivity::class.java)
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      try { startActivity(i) } catch (e: Exception) { }
+                  }
+              }
+
+              override fun onGetRoot(
+                  clientPackageName: String,
+                  clientUid: Int,
+                  rootHints: Bundle?
+              ): BrowserRoot = BrowserRoot("root", null)
+
+              override fun onLoadChildren(
+                  parentId: String,
+                  result: Result<MutableList<MediaBrowserCompat.MediaItem>>
+              ) {
+                  result.sendResult(mutableListOf())
+              }
+
+              override fun onDestroy() {
+                  session?.release()
+                  session = null
+                  super.onDestroy()
+              }
+          }
+          __MUSIC_EOF__
+          cat > app/src/main/java/com/abhijith/music/MainActivity.kt <<'__MUSIC_EOF__'
+          package com.abhijith.music
+
+          import android.annotation.SuppressLint
+          import android.app.Activity
+          import android.app.SearchManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.support.v4.media.MediaBrowserCompat
+          import android.support.v4.media.MediaMetadataCompat
+          import android.support.v4.media.session.PlaybackStateCompat
+          import android.view.ViewGroup
+          import android.webkit.CookieManager
+          import android.webkit.WebChromeClient
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.Button
+          import android.widget.LinearLayout
+
+          class MainActivity : Activity(), Bridge.Controller {
+
+              private lateinit var web: WebView
+              private val handler = Handler(Looper.getMainLooper())
+              private var browser: MediaBrowserCompat? = null
+              private var playing = false
+              private var posMs = 0L
+              private var songTitle = "Music"
+              private var lastSong = ""
+              private var autoPlayNext = false
+              private val home = "https://m.youtube.com"
+
+              private val adJs = """
+                  (function(){
+                    if (window.__musicAd) return;
+                    window.__musicAd = true;
+                    setInterval(function(){
+                      var skip = document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.videoAdUiSkipButton');
+                      if (skip) skip.click();
+                      var close = document.querySelector('.ytp-ad-overlay-close-button');
+                      if (close) close.click();
+                      var ad = document.querySelector('.ad-showing,.ad-interrupting');
+                      var v = document.querySelector('video');
+                      if (ad && v) {
+                        window.__musicAdOn = true;
+                        v.muted = true;
+                        v.playbackRate = 16;
+                        if (isFinite(v.duration) && v.duration > 0) { v.currentTime = v.duration; }
+                      } else if (window.__musicAdOn && v) {
+                        window.__musicAdOn = false;
+                        v.muted = false;
+                        v.playbackRate = 1;
+                      }
+                    }, 500);
+                  })();
+              """.trimIndent()
+
+              private val playFirstJs = """
+                  (function(){
+                    var n = 0;
+                    var t = setInterval(function(){
+                      var a = document.querySelector('ytm-video-with-context-renderer a[href*="watch"],a.media-item-thumbnail-container[href*="watch"],a[href*="/watch?v="]');
+                      if (a) { clearInterval(t); a.click(); }
+                      else if (++n > 24) { clearInterval(t); }
+                    }, 500);
+                  })();
+              """.trimIndent()
+
+              private val pollRunnable = object : Runnable {
+                  override fun run() {
+                      web.evaluateJavascript(
+                          "(function(){var v=document.querySelector('video');" +
+                              "return v?((v.paused?'0':'1')+'|'+Math.floor(v.currentTime*1000)+'|'+document.title):''})()"
+                      ) { raw ->
+                          val s = (raw ?: "").trim('"').replace("\\\"", "\"")
+                          val p = s.split("|", limit = 3)
+                          if (p.size == 3) {
+                              playing = p[0] == "1"
+                              posMs = p[1].toLongOrNull() ?: 0L
+                              songTitle = p[2].removeSuffix(" - YouTube")
+                              publish()
+                          }
+                      }
+                      handler.postDelayed(this, 1000)
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  web = WebView(this)
+                  val st = web.settings
+                  st.javaScriptEnabled = true
+                  st.domStorageEnabled = true
+                  st.mediaPlaybackRequiresUserGesture = false
+                  st.loadWithOverviewMode = true
+                  st.useWideViewPort = true
+                  CookieManager.getInstance().setAcceptCookie(true)
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+                  web.webChromeClient = WebChromeClient()
+                  web.webViewClient = object : WebViewClient() {
+                      override fun onPageFinished(view: WebView?, url: String?) {
+                          view?.evaluateJavascript(adJs, null)
+                          if (autoPlayNext && url != null && url.contains("results")) {
+                              autoPlayNext = false
+                              view?.evaluateJavascript(playFirstJs, null)
+                          }
+                      }
+                  }
+
+                  val bar = LinearLayout(this)
+                  bar.orientation = LinearLayout.HORIZONTAL
+                  bar.setBackgroundColor(Color.parseColor("#111111"))
+
+                  fun addButton(label: String, action: () -> Unit) {
+                      val b = Button(this)
+                      b.text = label
+                      b.setTextColor(Color.WHITE)
+                      b.setBackgroundColor(Color.parseColor("#222222"))
+                      b.setOnClickListener { action() }
+                      bar.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  }
+                  addButton("Back") { if (web.canGoBack()) web.goBack() }
+                  addButton("Home") { web.loadUrl(home) }
+                  addButton("Refresh") { web.reload() }
+                  addButton("Prev") { prev() }
+                  addButton("Play") { if (playing) pause() else play() }
+                  addButton("Next") { next() }
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                  root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                  setContentView(root)
+
+                  Bridge.controller = this
+                  handler.post(pollRunnable)
+
+                  val q = intent?.getStringExtra(SearchManager.QUERY) ?: Bridge.pendingSearch
+                  Bridge.pendingSearch = null
+                  if (!q.isNullOrBlank()) search(q) else web.loadUrl(home)
+              }
+
+              override fun onStart() {
+                  super.onStart()
+                  if (browser == null) {
+                      browser = MediaBrowserCompat(
+                          this,
+                          ComponentName(this, MusicService::class.java),
+                          object : MediaBrowserCompat.ConnectionCallback() {},
+                          null
+                      )
+                  }
+                  browser?.connect()
+              }
+
+              override fun onStop() {
+                  browser?.disconnect()
+                  super.onStop()
+              }
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  val q = intent?.getStringExtra(SearchManager.QUERY) ?: Bridge.pendingSearch
+                  Bridge.pendingSearch = null
+                  if (!q.isNullOrBlank()) search(q)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  if (web.canGoBack()) web.goBack() else super.onBackPressed()
+              }
+
+              override fun onDestroy() {
+                  handler.removeCallbacks(pollRunnable)
+                  Bridge.controller = null
+                  web.destroy()
+                  super.onDestroy()
+              }
+
+              override fun play() {
+                  handler.post { web.evaluateJavascript("var v=document.querySelector('video'); if(v) v.play();", null) }
+              }
+
+              override fun pause() {
+                  handler.post { web.evaluateJavascript("var v=document.querySelector('video'); if(v) v.pause();", null) }
+              }
+
+              override fun next() {
+                  handler.post {
+                      web.evaluateJavascript(
+                          "(function(){var b=document.querySelector('.ytp-next-button');" +
+                              "if(b){b.click();}else{document.dispatchEvent(new KeyboardEvent('keydown'," +
+                              "{key:'N',code:'KeyN',shiftKey:true,bubbles:true}));}})()",
+                          null
+                      )
+                  }
+              }
+
+              override fun prev() {
+                  handler.post {
+                      web.evaluateJavascript(
+                          "(function(){var b=document.querySelector('.ytp-prev-button');" +
+                              "if(b&&b.offsetParent){b.click();}else{var v=document.querySelector('video');" +
+                              "if(v){v.currentTime=0;}}})()",
+                          null
+                      )
+                  }
+              }
+
+              override fun search(q: String) {
+                  handler.post {
+                      autoPlayNext = true
+                      web.loadUrl("https://m.youtube.com/results?search_query=" + Uri.encode(q))
+                  }
+              }
+
+              private fun publish() {
+                  val s = MusicService.session ?: return
+                  s.setPlaybackState(
+                      PlaybackStateCompat.Builder()
+                          .setActions(MusicService.ACTIONS)
+                          .setState(
+                              if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
+                              posMs,
+                              if (playing) 1f else 0f,
+                              SystemClock.elapsedRealtime()
+                          )
+                          .build()
+                  )
+                  if (songTitle != lastSong) {
+                      lastSong = songTitle
+                      s.setMetadata(
+                          MediaMetadataCompat.Builder()
+                              .putString(MediaMetadataCompat.METADATA_KEY_TITLE, songTitle)
+                              .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "YouTube")
+                              .build()
+                      )
+                  }
+              }
+          }
+          __MUSIC_EOF__
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Music-apk
+          path: app/build/outputs/apk/debug/*.apk
