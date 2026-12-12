@@ -28,6 +28,7 @@ jobs:
           pluginManagement {
               repositories {
                   google()
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
                   mavenCentral()
                   gradlePluginPortal()
               }
@@ -36,6 +37,7 @@ jobs:
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
                   google()
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
                   mavenCentral()
               }
           }
@@ -483,31 +485,3 @@ jobs:
                   s.setPlaybackState(
                       PlaybackStateCompat.Builder()
                           .setActions(MusicService.ACTIONS)
-                          .setState(
-                              if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                              posMs,
-                              if (playing) 1f else 0f,
-                              SystemClock.elapsedRealtime()
-                          )
-                          .build()
-                  )
-                  if (songTitle != lastSong) {
-                      lastSong = songTitle
-                      s.setMetadata(
-                          MediaMetadataCompat.Builder()
-                              .putString(MediaMetadataCompat.METADATA_KEY_TITLE, songTitle)
-                              .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "YouTube")
-                              .build()
-                      )
-                  }
-              }
-          }
-          __MUSIC_EOF__
-
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Music-apk
-          path: app/build/outputs/apk/debug/*.apk
